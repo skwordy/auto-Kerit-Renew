@@ -39,6 +39,7 @@ MAIL_AUTH_CODE = _account[1].strip()
 
 # 代理配置
 HY2_PROXY_URL = os.getenv('HY2_PROXY_URL', "")
+VLESS_PROXY_URL = os.getenv('VLESS_PROXY_URL', "")
 SOCKS_PORT = int(os.getenv('SOCKS_PORT', '51080'))
 
 # 邮箱掩码
@@ -122,10 +123,121 @@ class Hy2Proxy:
         return f"socks5://127.0.0.1:{SOCKS_PORT}"
 
 
+# ============================================================
+# VLESS 代理管理（sing-box）
+# ============================================================
+
+class VlessProxy:
+    """VLESS 代理管理器：解析 vless:// 链接，用 sing-box 跑本地 SOCKS5"""
+    def __init__(self, url: str):
+        self.url = url
+        self.proc = None
+
+    def start(self) -> bool:
+        print("📡 启动 VLESS（sing-box）…")
+
+        u = self.url.replace("vless://", "")
+        parsed = urlparse("scheme://" + u)
+        params = parse_qs(parsed.query)
+
+        uuid = unquote(parsed.username or "")
+        server = parsed.hostname or ""
+        port = parsed.port or 443
+        if not uuid or not server:
+            print("❌ VLESS 链接解析失败：缺少 UUID 或地址")
+            return False
+
+        transport_type = params.get("type", ["tcp"])[0]
+        security = params.get("security", ["none"])[0]
+        flow = params.get("flow", [""])[0]
+
+        outbound = {
+            "type": "vless",
+            "tag": "vless-out",
+            "server": server,
+            "server_port": port,
+            "uuid": uuid,
+        }
+        if flow:
+            outbound["flow"] = flow
+
+        if security == "tls":
+            sni = params.get("sni", [params.get("host", [server])[0]])[0]
+            insecure_val = params.get("insecure", ["0"])[0]
+            outbound["tls"] = {
+                "enabled": True,
+                "server_name": sni,
+                "insecure": insecure_val == "1",
+            }
+            alpn = params.get("alpn", [None])[0]
+            if alpn:
+                outbound["tls"]["alpn"] = alpn.split(",")
+
+        if transport_type == "ws":
+            ws_path = params.get("path", ["/"])[0]
+            ws_host = params.get("host", [None])[0]
+            transport = {"type": "ws", "path": ws_path}
+            if ws_host:
+                transport["headers"] = {"Host": ws_host}
+            outbound["transport"] = transport
+        elif transport_type == "grpc":
+            outbound["transport"] = {
+                "type": "grpc",
+                "service_name": params.get("serviceName", [""])[0],
+            }
+
+        cfg = {
+            "log": {"level": "error"},
+            "inbounds": [
+                {
+                    "type": "socks",
+                    "tag": "socks-in",
+                    "listen": "127.0.0.1",
+                    "listen_port": SOCKS_PORT,
+                }
+            ],
+            "outbounds": [outbound, {"type": "direct", "tag": "direct"}],
+        }
+
+        cfg_path = "/tmp/sing-box-vless.json"
+        with open(cfg_path, "w") as f:
+            json.dump(cfg, f)
+
+        try:
+            self.proc = subprocess.Popen(
+                ["sing-box", "run", "-c", cfg_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True
+            )
+        except FileNotFoundError:
+            print("❌ sing-box 命令未找到，请先安装 sing-box")
+            return False
+
+        for _ in range(12):
+            time.sleep(1)
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", SOCKS_PORT)) == 0:
+                    print("✅ VLESS SOCKS5 已就绪")
+                    return True
+        return False
+
+    def stop(self):
+        if self.proc:
+            os.killpg(os.getpgid(self.proc.pid), signal.SIGTERM)
+            print("🛑 VLESS 已停止")
+
+    @property
+    def proxy(self):
+        return f"socks5://127.0.0.1:{SOCKS_PORT}"
+
+
 def get_proxy_manager():
-    """根据环境变量判断是否需要使用代理"""
+    """根据环境变量判断是否需要使用代理（HY2 优先，其次 VLESS）"""
     if HY2_PROXY_URL:
         return Hy2Proxy(HY2_PROXY_URL)
+    if VLESS_PROXY_URL:
+        return VlessProxy(VLESS_PROXY_URL)
     return None
 
 
@@ -157,7 +269,7 @@ def check_ip(proxy: str = None) -> str:
 
 def start_proxy_with_retry(max_retries=3):
     """启动代理，失败时重试"""
-    if not HY2_PROXY_URL:
+    if not HY2_PROXY_URL and not VLESS_PROXY_URL:
         print("⚠️ 未配置代理 URL，使用直连模式")
         return None, None
     
