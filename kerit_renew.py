@@ -35,7 +35,7 @@ def mask_email(email_str: str) -> str:
 
 _account = os.environ["KERIT_ACCOUNT"].split(",")
 KERIT_EMAIL    = _account[0].strip()
-GMAIL_PASSWORD = _account[1].strip()
+MAIL_AUTH_CODE = _account[1].strip()
 
 # 代理配置
 HY2_PROXY_URL = os.getenv('HY2_PROXY_URL', "")
@@ -229,23 +229,23 @@ def send_tg(result, server_id=None, remaining=None, ip_info=None, email=None):
 
 
 # ============================================================
-# IMAP 读取 Gmail OTP
+# IMAP 读取 126 邮箱 OTP
 # ============================================================
 
-def fetch_otp_from_gmail(wait_seconds=60) -> str:
-    print(f"📬 连接Gmail，等待{wait_seconds}s...")
+def fetch_otp_from_126(wait_seconds=60) -> str:
+    print(f"📬 连接126邮箱，等待{wait_seconds}s...")
     deadline = time.time() + wait_seconds
 
     try:
-        mail = imaplib.IMAP4_SSL("imap.gmail.com")
-        mail.login(KERIT_EMAIL, GMAIL_PASSWORD)
+        mail = imaplib.IMAP4_SSL("imap.126.com")
+        mail.login(KERIT_EMAIL, MAIL_AUTH_CODE)
     except imaplib.IMAP4.error as e:
-        print(f"❌ Gmail 认证失败: {e}")
+        print(f"❌ 126邮箱认证失败: {e}")
         print("💡 请检查:")
         print("   1. KERIT_ACCOUNT 环境变量是否正确")
-        print("   2. Gmail 是否启用了 IMAP 访问")
-        print("   3. 是否需要使用应用专用密码而不是账户密码")
-        raise TimeoutError(f"Gmail 认证失败: {e}")
+        print("   2. 126邮箱是否启用了 IMAP 访问")
+        print("   3. 是否用的是 126 客户端授权码（16 位），而不是邮箱登录密码")
+        raise TimeoutError(f"126邮箱认证失败: {e}")
 
     spam_folder = None
     _, folder_list = mail.list()
@@ -257,7 +257,7 @@ def fetch_otp_from_gmail(wait_seconds=60) -> str:
                 match = re.search(r'(\S+)\s*$', decoded)
             if match:
                 spam_folder = match.group(1).strip('"')
-                print(f"🗑️ 检查Gmail垃圾邮箱")
+                print(f"🗑️ 检查126邮箱垃圾邮箱")
                 break
 
     folders_to_check = ["INBOX"]
@@ -314,7 +314,7 @@ def fetch_otp_from_gmail(wait_seconds=60) -> str:
                     otp = re.search(r'\b(\d{4})\b', body)
                     if otp:
                         code = otp.group(1)
-                        print(f"✅ Gmail OTP: {code}")
+                        print(f"✅ 126邮箱 OTP: {code}")
                         mail.logout()
                         return code
 
@@ -323,7 +323,7 @@ def fetch_otp_from_gmail(wait_seconds=60) -> str:
                 continue
 
     mail.logout()
-    raise TimeoutError("❌ Gmail超时")
+    raise TimeoutError("❌ 126邮箱收码超时")
 
 
 # ============================================================
@@ -793,11 +793,11 @@ def run_script():
                 return
 
             try:
-                code = fetch_otp_from_gmail(wait_seconds=60)
+                code = fetch_otp_from_126(wait_seconds=60)
             except TimeoutError as e:
                 print(e)
                 sb.save_screenshot("kerit_otp_timeout.png")
-                send_tg("❌ Gmail OTP获取超时", ip_info=ip_info, email=MASKED_EMAIL)
+                send_tg("❌ 126邮箱 OTP获取超时", ip_info=ip_info, email=MASKED_EMAIL)
                 return
 
             otp_inputs = sb.find_elements('.otp-input')
